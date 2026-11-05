@@ -24,6 +24,8 @@ Bis die lokalen Audio-Erweiterungen upstream gemerged und released sind, arbeite
 
 - `SKILL.md` — operative Skill-Anleitung für Agenten
 - `scripts/tonie_sync.py` — Helper-CLI für Setup, Config und Sync
+- `scripts/refresh_random.py` — N zufällige, noch ungenutzte Podcast-Folgen (optional plus feste Datei) aufspielen und in der Tonie-Cloud verifizieren
+- `tests/` — Offline-Tests (`python3 -m unittest discover -s tests`)
 - `references/tonies.example.toml` — anonymes Beispiel für die lokale Tonie-Konfiguration
 - `references/tonies.md` — Referenz zur `tonies.toml`
 - `references/podcasts.md` — Hintergrund zum Podcast-Katalog
@@ -89,6 +91,15 @@ Alle konfigurierten Tonies synchronisieren:
 ```bash
 python3 scripts/tonie_sync.py sync --tonie all
 ```
+
+## Zufällige neue Folgen
+
+```bash
+~/.local/share/tonie-podcast-sync/.venv/bin/python scripts/refresh_random.py \
+  --tonie benjamin --podcast "alle gegen nico" --count 2 [--append-file meditation.mp3] [--dry-run]
+```
+
+Bereits genutzte Folgen (aktuelle Cloud-Kapitel, `~/.config/tonie-podcast-sync-skill/used-titles.json`, Cache-MP3s) werden ausgeschlossen. Passt keine Auswahl, bleibt der Tonie unverändert (Exit-Code 3). Details siehe `SKILL.md`.
 
 ## Doctor
 

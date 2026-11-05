@@ -1,5 +1,6 @@
 ---
 name: tonie-podcast-sync
+description: Use when Kreativ-Tonies should get podcast episodes or local audio, e.g. "Spiele <Kind> 2 neue Folgen <Podcast> (random) auf den Kreativtonie". Picks unused episodes, uploads, verifies the cloud.
 summary: Richte tonie-podcast-sync lokal ein, verwalte Kreativ-Tonies über tonies.toml und synchronisiere Podcasts oder lokale Audiodateien auf Tonieboxen.
 ---
 
@@ -16,6 +17,7 @@ Nutze diesen Skill, wenn ein Kreativ-Tonie mit Podcast-Folgen oder lokalen Audio
 - Podcasts, Audio-Ordner oder explizite Audio-Dateien pro Tonie zuweisen
 - einzelne oder alle Tonies synchronisieren
 - lokale Installation und Config mit `doctor` prüfen
+- zufällige, noch ungenutzte Podcast-Folgen (optional plus feste Datei) per `scripts/refresh_random.py` aufspielen und in der Cloud verifizieren
 
 ## Wichtige lokale Pfade
 
@@ -141,6 +143,61 @@ python3 scripts/tonie_sync.py assign \
 ```bash
 python3 scripts/tonie_sync.py assign-and-sync --tonie benjamin --podcast maus-gute-nacht
 ```
+
+## Zufällige neue Folgen (Alltagsauftrag)
+
+Typische Bitte: „Spiele <Kind> 2 neue Folgen „<Podcast>“ (random) auf den Kreativtonie“, optional „und danach die Tiermeditation“. Dafür gibt es `scripts/refresh_random.py`. Das Skript wählt zufällig ungenutzte, vollständige Folgen und lädt sie in fester Reihenfolge hoch. Dabei leert es den Tonie (`wipe`). Danach prüft es den echten Cloud-Zustand.
+
+Starte es immer mit dem Python der Projekt-venv, weil `feedparser`, `requests` und `tonie_podcast_sync` nur dort installiert sind:
+
+```bash
+~/.local/share/tonie-podcast-sync/.venv/bin/python scripts/refresh_random.py \
+  --tonie <slug|alias> --podcast "<alias>" --count 2 \
+  [--append-file <fixe.mp3>] [--ledger <zyklus.json>] [--exclude "<Titel>"] [--dry-run]
+```
+
+Die Optionen:
+
+- `--podcast`: ein Alias aus `list-podcasts` (z. B. `alle gegen nico`, `pumuckl`, `lachlabor`, `anna`, `tigerentenclub`) oder eine Feed-URL.
+- `--append-file`: eine feste Datei am Schluss, z. B. eine Meditation. Ihre Dauer wird bei der Kapazität mitgerechnet.
+- „Ungenutzt“ heißt: kein aktuelles Kapitel auf irgendeinem Tonie des Kontos. Außerdem darf die Folge nicht in `~/.config/tonie-podcast-sync-skill/used-titles.json` stehen; dort trägt das Skript nach jedem geprüften Upload ein. Schließlich darf sie kein ID3-Titel einer MP3 im Cache `~/.cache/tonie-podcast-sync` sein. Titel werden normalisiert und per Präfix verglichen, weil die Cloud lange Titel kürzt.
+- `--ledger`: Hörzyklus nach einem bewusst vom Nutzer gewünschten Reset. Dann zählen nur die `used_titles` dieser Datei plus die aktuellen Cloud-Kapitel. Nach dem Upload ergänzt das Skript den Ledger. Für Pumuckl gibt es so einen Zyklus, sobald `~/.config/tonie-podcast-sync-skill/pumuckl-listening-cycle.json` existiert.
+- Mindestdauer: Sie kommt aus dem Katalogfeld `min_episode_sec`, sonst gilt 600 s, oder aus `--min-seconds`. Damit fallen Trailer, Grüße und Sonderfolgen weg. Spätere Teile („Teil 2–9“) werden nie einzeln gewählt.
+- Kapazität: 5370 s Sicherheitsgrenze, das liegt unter den 90 min des Kreativ-Tonies.
+
+Exit-Codes:
+
+- `0`: geprüft erfolgreich. Die letzte Zeile ist `VERIFIED {...}` mit vollen Titeln und `unused_left`.
+- `3`: keine passende Auswahl gefunden. **Der Tonie bleibt unverändert.**
+- `1`: Cloud-Prüfung fehlgeschlagen.
+- `2`: Eingabefehler.
+
+### Regeln für diesen Auftrag
+
+1. Vorher `doctor` ausführen. Vor Benutzerwünschen, die vom Standard abweichen, zuerst `--dry-run` nutzen.
+2. Nennt die Bitte nur ein Kind, nur diesen Tonie bespielen. Den anderen nicht anfassen und ihn in der Antwort als unverändert nennen.
+3. Bei zwei Kindern das Skript nacheinander je Tonie ausführen. Ein späterer Lauf sieht die Kapitel des früheren in der Cloud, deshalb entstehen keine Duplikate.
+4. Bei Exit-Code `3` nichts weiter ändern und den Nutzer fragen, typischerweise:
+   - ohne die feste Datei,
+   - Hörzyklus zurücksetzen,
+   - anderer Podcast.
+
+   Nie stillschweigend weniger Folgen hochladen oder Folgen wiederholen.
+5. Einen Zyklus nur auf ausdrücklichen Wunsch zurücksetzen. Dazu einen neuen Ledger mit `previous_archive_exclusion_reset: true` anlegen. Audio-Backups nie löschen.
+6. Die Antwort kurz halten:
+   - je Tonie eine nummerierte Liste mit vollen Folgentiteln, Gesamtdauer und Restanzahl ungenutzter Folgen,
+   - der Hinweis, welcher Tonie unverändert blieb,
+   - als Schluss: „Jetzt die Toniebox(en) im WLAN synchronisieren.“
+
+### Podcast-Notizen
+
+- **Alle gegen Nico:**
+  - Normale Folgen dauern 30–54 min, also passen 2 pro Tonie oder 1 plus Meditation.
+  - `(n/12)` ist die Folgennummer der Staffel, kein Mehrteiler.
+  - Unter ca. 25 min sind es Sonderfolgen.
+- **Pumuckl:** Der Feed ist klein (ca. 19 Folgen) und schnell erschöpft. Danach fragen, ob der Zyklus zurückgesetzt werden soll.
+- **Tigerentenclub:** Die Folgen sind lang (ab 29 min). 2 Folgen plus Meditation passen meist nicht, dann ohne Meditation anbieten.
+- **Lachlabor** und **Anna:** Folgen dauern ca. 20–30 min, also passen 2 Folgen plus Meditation meist.
 
 ## Synchronisieren
 

@@ -55,7 +55,7 @@ PODCASTS: dict[str, dict[str, Any]] = {
     "anna-und-die-wilden-tiere": {
         "name": "Anna und die wilden Tiere",
         "feed": "https://feeds.br.de/anna-und-die-wilden-tiere/feed.xml",
-        "aliases": ["anna und die wilden tiere", "anna wilde tiere"],
+        "aliases": ["anna und die wilden tiere", "anna wilde tiere", "anna"],
         "notes": "",
     },
     "geschichten-fuer-kinder-br": {
@@ -79,8 +79,9 @@ PODCASTS: dict[str, dict[str, Any]] = {
     "tigerenten-club": {
         "name": "Tigerenten Club",
         "feed": "https://www.kindernetz.de/~podcast/sendungen/hoerspielshow/podcast-hoerspielshow-100.xml",
-        "aliases": ["tigerenten club", "tigerenten"],
+        "aliases": ["tigerenten club", "tigerenten", "tigerentenclub", "tigerenten-club"],
         "notes": "last episode 2024-05-10",
+        "min_episode_sec": 1400,
     },
     "lachlabor": {
         "name": "Das Lachlabor Podcast",
@@ -91,8 +92,9 @@ PODCASTS: dict[str, dict[str, Any]] = {
     "alle-gegen-nico": {
         "name": "Alle gegen Nico - Zockt um die Quizkrone!",
         "feed": "https://feeds.br.de/alle-gegen-nico-zockt-um-die-quizkrone/feed.xml",
-        "aliases": ["alle gegen nico", "alle gegen nico zockt um die quizkrone", "zockt um die quizkrone", "quizkrone", "nico quiz"],
-        "notes": "",
+        "aliases": ["alle gegen nico", "alle gegen nico zockt um die quizkrone", "zockt um die quizkrone", "quizkrone", "nico quiz", "nico"],
+        "notes": "normale Folgen 30-54 min; Sonderfolgen unter 25 min",
+        "min_episode_sec": 1500,
     },
     "figarinos-fahrradladen": {
         "name": "figarinos Fahrradladen",
