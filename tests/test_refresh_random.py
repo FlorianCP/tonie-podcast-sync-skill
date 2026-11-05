@@ -55,6 +55,36 @@ class HistoryTest(unittest.TestCase):
             self.assertEqual(rr.load_history(path), ["A", "B"])
 
 
+class SafetyHelpersTest(unittest.TestCase):
+    def test_matches_requires_settled_positive_durations(self):
+        self.assertTrue(rr.matches([("A", 100.0), ("B", 50.0)], ["A", "B"], [101, 49]))
+        self.assertFalse(rr.matches([("A", 0.0)], ["A"], [5]))
+        self.assertFalse(rr.matches([("A", 100.0)], ["A", "B"], [100, 50]))
+        self.assertFalse(rr.matches([("B", 100.0), ("A", 50.0)], ["A", "B"], [100, 50]))
+
+    def test_invalid_ledger_is_rejected_before_any_change(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ledger.json"
+            path.write_text("{}")
+            with self.assertRaises(SystemExit):
+                rr.load_ledger(path)
+            self.assertEqual(rr.load_ledger(Path(tmp) / "missing.json")["used_titles"], [])
+
+    def test_pending_and_prepared_files_are_not_counted_as_used(self):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for rel in [".pending/run/1.mp3", "prepared/01.mp3", "archive-run/1.mp3"]:
+                (base / rel).parent.mkdir(parents=True, exist_ok=True)
+                (base / rel).write_bytes(b"x")
+            with mock.patch.object(rr, "probe", side_effect=lambda p: {"tags": {"title": Path(p).parent.name}}):
+                self.assertEqual(rr.cached_titles(base), ["archive-run"])
+
+
 class CatalogTest(unittest.TestCase):
     def test_household_aliases_resolve(self):
         for alias, slug in [("alle gegen nico", "alle-gegen-nico"), ("Nico", "alle-gegen-nico"),

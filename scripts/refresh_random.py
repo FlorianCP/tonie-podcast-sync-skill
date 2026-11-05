@@ -37,6 +37,8 @@ MAX_TITLE_LEN = 58
 DEFAULT_MIN_SEC = 600
 LATER_PART = re.compile(r"teil\s*[2-9]", re.IGNORECASE)
 EXIT_NO_SELECTION = 3
+PENDING_DIR = ".pending"  # unverified work, never counted as used
+UNSCANNED_DIRS = {PENDING_DIR, "prepared"}  # prepared/ holds the live upload copies; the cloud covers those
 
 
 def norm(title: str) -> str:
@@ -100,6 +102,8 @@ def probe(path: Path) -> dict:
 def cached_titles(cache_dir: Path) -> list[str]:
     titles = []
     for path in cache_dir.rglob("*.mp3"):
+        if UNSCANNED_DIRS.intersection(path.relative_to(cache_dir).parts):
+            continue
         try:
             titles.append(probe(path).get("tags", {}).get("title", ""))
         except (subprocess.CalledProcessError, json.JSONDecodeError, OSError):
@@ -111,12 +115,27 @@ def load_history(path: Path) -> list[str]:
     return list(json.loads(path.read_text())) if path.exists() else []
 
 
-def save_history(path: Path, titles: list[str]) -> None:
+def write_json_atomic(path: Path, data: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    unique = list(dict.fromkeys(t for t in titles if t))
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(unique, ensure_ascii=False, indent=2))
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
     tmp.replace(path)
+
+
+def save_history(path: Path, titles: list[str]) -> None:
+    write_json_atomic(path, list(dict.fromkeys(t for t in titles if t)))
+
+
+def load_ledger(path: Path) -> dict:
+    ledger = json.loads(path.read_text()) if path.exists() else {"schema_version": 1, "used_titles": []}
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("used_titles"), list):
+        raise SystemExit(f"invalid ledger (needs a used_titles list): {path}")
+    return ledger
+
+
+def matches(state: list[tuple[str, float]], titles: list[str], seconds: list[float]) -> bool:
+    """True when the cloud chapters equal the expected titles with settled, matching durations."""
+    return [s[0] for s in state] == titles and all(s[1] > 0 and abs(s[1] - e) < 10 for s, e in zip(state, seconds))
 
 
 def download(url: str, target: Path) -> None:
@@ -173,8 +192,8 @@ def main() -> int:
 
     ledger = None
     if args.ledger:
-        ledger = json.loads(args.ledger.read_text()) if args.ledger.exists() else {"schema_version": 1, "used_titles": []}
-        history = list(ledger.get("used_titles", []))
+        ledger = load_ledger(args.ledger)
+        history = list(ledger["used_titles"])
     else:
         history = cached_titles(args.cache_dir) + load_history(args.history)
     used = [norm(t) for t in cloud_titles + history + args.exclude if t]
@@ -192,8 +211,10 @@ def main() -> int:
         return 0
 
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    work = args.cache_dir / f"{label}-{slug}-{stamp}"
+    run_name = f"{label}-{slug}-{stamp}"
+    work = args.cache_dir / PENDING_DIR / run_name  # promoted to the archive only after verification
     prepared_dir = args.cache_dir / "prepared"
+    previous_dir = args.cache_dir / f"{run_name}-previous"
     work.mkdir(parents=True)
     prepared_dir.mkdir(parents=True, exist_ok=True)
     for i, episode in enumerate(pick, 1):
@@ -217,7 +238,8 @@ def main() -> int:
     for i, episode in enumerate(pick, 1):
         target = prepared_dir / f"{i:02}-{label}-{slug}.mp3"
         if target.exists():
-            shutil.copy2(target, work / f"previous-{i}.mp3")
+            previous_dir.mkdir(exist_ok=True)
+            shutil.copy2(target, previous_dir / f"previous-{i}.mp3")
         shutil.copy2(episode["file"], target)
         stable.append(target)
     expected = [e["upload_title"] for e in pick]
@@ -226,14 +248,28 @@ def main() -> int:
         stable.append(args.append_file.resolve())
         expected.append(append_title)
         expected_seconds.append(float(probe(args.append_file)["duration"]))
-    assert all(p.is_file() for p in stable), "prepared file missing; Tonie left unchanged"
+    if not all(p.is_file() for p in stable):
+        print(json.dumps({"status": "error", "reason": "prepared file missing", "tonie_unchanged": True}))
+        return 2
 
+    # Persist the durable assignment with neutral filters, so later config-driven syncs match.
     cli = [sys.executable, str(SCRIPT_DIR / "tonie_sync.py")]
-    assign = cli + ["assign", "--tonie", slug, "--episode-sorting", "manual", "--maximum-length", "90", "--wipe", "true"]
+    assign = cli + ["assign", "--tonie", slug, "--episode-sorting", "manual", "--maximum-length", "90",
+                    "--episode-min-duration-sec", "0", "--episode-max-duration-sec", "5400",
+                    "--volume-adjustment", "0", "--wipe", "true"]
     for path in stable:
         assign += ["--audio-file", str(path)]
     subprocess.run(assign, check=True)
-    subprocess.run(cli + ["sync", "--tonie", slug], check=True)
+
+    # Upload with explicit parameters; a dry run first must select the complete list before any wipe.
+    upload = {"max_minutes": 90, "sort_order": "manual", "volume_adjustment": 0,
+              "episode_min_duration_sec": 0, "episode_max_duration_sec": 5400}
+    planned = client.sync_files_to_tonie(stable, tonie_id, wipe=True, dry_run=True, **upload)
+    if len(planned) != len(stable):
+        print(json.dumps({"status": "error", "reason": "uploader would drop files", "planned": len(planned),
+                          "expected": len(stable), "tonie_unchanged": True}))
+        return 2
+    client.sync_files_to_tonie(stable, tonie_id, wipe=True, dry_run=False, **upload)
 
     state: list[tuple[str, float]] = []
     for attempt in range(30):
@@ -241,16 +277,19 @@ def main() -> int:
         target = next(t for t in client.get_tonies() if t.id == tonie_id)
         state = [(c.title, c.seconds) for c in target.chapters]
         print("CHECK", json.dumps(state, ensure_ascii=False), flush=True)
-        titles = [s[0] for s in state]
-        if titles == expected and all(abs(s[1] - e) < 10 for s, e in zip(state, expected_seconds)):
+        if matches(state, expected, expected_seconds):
             break
-        if attempt == 20 and titles == expected[:-1]:
-            client._api.upload_file_to_tonie(target, stable[-1], expected[-1])  # recover a silently dropped last chapter
+        if attempt == 20 and matches(state, expected[:-1], expected_seconds[:-1]):
+            # Only the last chapter was silently dropped while all earlier ones settled correctly.
+            client._api.upload_file_to_tonie(target, stable[-1], expected[-1])
         time.sleep(10)
     else:
         print(json.dumps({"status": "verification_failed", "cloud": state}, ensure_ascii=False))
         return 1
 
+    archived = args.cache_dir / run_name
+    work.rename(archived)
+    work = archived
     (work / "manifest.json").write_text(
         json.dumps({"podcast": podcast["name"], "tonie": slug, "episodes": [{k: v for k, v in e.items() if k != "file"} for e in pick],
                     "verified_cloud": state}, ensure_ascii=False, indent=2)
@@ -259,7 +298,7 @@ def main() -> int:
         for episode in pick:
             if episode["title"] not in ledger["used_titles"]:
                 ledger["used_titles"].append(episode["title"])
-        args.ledger.write_text(json.dumps(ledger, ensure_ascii=False, indent=2))
+        write_json_atomic(args.ledger, ledger)
     else:
         save_history(args.history, load_history(args.history) + [e["title"] for e in pick])
     print("VERIFIED", json.dumps({"status": "ok", "tonie": slug, "titles": [e["title"] for e in pick],
