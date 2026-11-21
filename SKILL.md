@@ -163,7 +163,7 @@ Die Optionen:
 - „Ungenutzt“ heißt: kein aktuelles Kapitel auf irgendeinem Tonie des Kontos. Außerdem darf die Folge nicht in `~/.config/tonie-podcast-sync-skill/used-titles.json` stehen; dort trägt das Skript nach jedem geprüften Upload ein. Schließlich darf sie kein ID3-Titel einer MP3 im Cache `~/.cache/tonie-podcast-sync` sein. Titel werden normalisiert und per Präfix verglichen, weil die Cloud lange Titel kürzt.
 - `--ledger`: Hörzyklus nach einem bewusst vom Nutzer gewünschten Reset. Dann zählen nur die `used_titles` dieser Datei plus die aktuellen Cloud-Kapitel. Nach dem Upload ergänzt das Skript den Ledger. Für Pumuckl gibt es so einen Zyklus, sobald `~/.config/tonie-podcast-sync-skill/pumuckl-listening-cycle.json` existiert.
 - Mindestdauer: Sie kommt aus dem Katalogfeld `min_episode_sec`, sonst gilt 600 s, oder aus `--min-seconds`. Damit fallen Trailer, Grüße und Sonderfolgen weg. Spätere Teile („Teil 2–9“) werden nie einzeln gewählt.
-- Kapazität: 5370 s Sicherheitsgrenze, das liegt unter den 90 min des Kreativ-Tonies.
+- Kapazität: 5370 s Sicherheitsgrenze, das liegt unter den 90 min des Kreativ-Tonies. Passt ein Paar nur knapp nicht (Summe unter 90:00), mit Zustimmung des Nutzers `--capacity-sec 5399` nutzen; das Skript prüft die echten Dauern vor dem Leeren.
 
 Exit-Codes:
 

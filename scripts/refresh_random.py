@@ -31,7 +31,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import tonie_sync  # noqa: E402
 
-CAPACITY_SEC = 5370  # safety ceiling below the 90-minute Kreativ-Tonie limit
+CAPACITY_SEC = 5370  # default safety ceiling below the 90-minute Kreativ-Tonie limit
+TONIE_LIMIT_SEC = 5400  # hard 90-minute Kreativ-Tonie limit
 PER_TRACK_MARGIN_SEC = 10
 MAX_TITLE_LEN = 58
 DEFAULT_MIN_SEC = 600
@@ -161,6 +162,8 @@ def main() -> int:
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "tonie-podcast-sync")
     parser.add_argument("--history", type=Path, default=tonie_sync.config_file().parent / "used-titles.json",
                         help="JSON list of every title uploaded so far (shared across podcasts)")
+    parser.add_argument("--capacity-sec", type=int, default=CAPACITY_SEC,
+                        help=f"playlist ceiling in seconds (default {CAPACITY_SEC}, max {TONIE_LIMIT_SEC})")
     parser.add_argument("--dry-run", action="store_true", help="Select and report only; change nothing")
     args = parser.parse_args()
 
@@ -176,7 +179,8 @@ def main() -> int:
     min_sec = args.min_seconds if args.min_seconds is not None else int(catalog.get("min_episode_sec", DEFAULT_MIN_SEC))
     label = podcast["slug"] or "feed"
 
-    budget: float = CAPACITY_SEC
+    capacity = min(args.capacity_sec, TONIE_LIMIT_SEC - 1)
+    budget: float = capacity
     append_title = None
     if args.append_file:
         if not args.append_file.is_file():
@@ -229,8 +233,8 @@ def main() -> int:
         source.unlink()
         episode["actual_seconds"] = float(probe(out)["duration"])
         episode["file"] = out
-    total = sum(e["actual_seconds"] for e in pick) + (CAPACITY_SEC - budget if args.append_file else 0)
-    if total >= CAPACITY_SEC:
+    total = sum(e["actual_seconds"] for e in pick) + (capacity - budget if args.append_file else 0)
+    if total >= capacity:
         print(json.dumps({"status": "too_long", "total_sec": total, "tonie_unchanged": True}))
         return EXIT_NO_SELECTION
 
