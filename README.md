@@ -99,7 +99,7 @@ python3 scripts/tonie_sync.py sync --tonie all
   --tonie benjamin --podcast "alle gegen nico" --count 2 [--append-file meditation.mp3] [--dry-run]
 ```
 
-Bereits genutzte Folgen (aktuelle Cloud-Kapitel, `~/.config/tonie-podcast-sync-skill/used-titles.json`, Cache-MP3s) werden ausgeschlossen. Passt keine Auswahl, bleibt der Tonie unverändert (Exit-Code 3). Details siehe `SKILL.md`.
+Ausgeschlossen sind Folgen, die das Kind im aktuellen Hördurchlauf dieser Serie schon gehört hat (Hörliste je Kind+Serie in `~/.config/tonie-podcast-sync-skill/listening-history.json`), und alle aktuellen Cloud-Kapitel. `--reset-cycle` startet auf Wunsch einen neuen Durchlauf. Passt keine Auswahl, bleibt der Tonie unverändert (Exit-Code 3). Details siehe `SKILL.md`.
 
 ## Doctor
 

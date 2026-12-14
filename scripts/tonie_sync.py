@@ -548,6 +548,11 @@ def write_settings(data: dict[str, Any]) -> None:
 def resolve_podcast(value: str) -> dict[str, Any]:
     raw = value.strip().lower()
     if looks_like_feed_url(value):
+        wanted = raw.rstrip("/")
+        for slug, podcast in PODCASTS.items():  # a catalog feed URL keeps its slug (same history key)
+            if str(podcast["feed"]).strip().lower().rstrip("/") == wanted:
+                return {"slug": slug, "name": str(podcast["name"]), "feed": str(podcast["feed"]),
+                        "notes": str(podcast.get("notes", ""))}
         return {
             "slug": None,
             "name": value.strip(),

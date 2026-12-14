@@ -6,10 +6,11 @@ Run with the tonie-podcast-sync venv Python, e.g.:
     ~/.local/share/tonie-podcast-sync/.venv/bin/python scripts/refresh_random.py \
         --tonie benjamin --podcast "alle gegen nico" --count 2
 
-"Not yet used" means: not a current chapter on any Tonie of the account, not listed in the shared
-history file (--history, appended after every verified upload) and not the ID3 title of any MP3 under
-the cache directory. With --ledger, the ledger's used_titles replace both histories (listening-cycle
-mode after a deliberate reset) and verified uploads are appended to the ledger instead.
+"Not yet used" means: not heard by this child in the current listening cycle of this series and not a
+current chapter on any Tonie of the account (so both Tonies never carry the same episode). The listening
+history keeps one list per child and series, keyed "<tonie>+<podcast>" (--history-file, appended after
+every verified upload). Siblings do not block each other. --reset-cycle (only on the user's explicit
+wish) archives the current cycle and starts a new one; archived cycles are never deleted.
 
 Nothing on the Tonie changes when no fitting selection exists (exit code 3).
 """
@@ -17,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import html
+import os
 import json
 import random
 import re
@@ -38,8 +41,9 @@ MAX_TITLE_LEN = 58
 DEFAULT_MIN_SEC = 600
 LATER_PART = re.compile(r"teil\s*[2-9]", re.IGNORECASE)
 EXIT_NO_SELECTION = 3
+EXIT_VERIFIED_UNRECORDED = 4
 PENDING_DIR = ".pending"  # unverified work, never counted as used
-UNSCANNED_DIRS = {PENDING_DIR, "prepared"}  # prepared/ holds the live upload copies; the cloud covers those
+HISTORY_FILE = "listening-history.json"
 
 
 def norm(title: str) -> str:
@@ -100,38 +104,96 @@ def probe(path: Path) -> dict:
     return json.loads(out)["format"]
 
 
-def cached_titles(cache_dir: Path) -> list[str]:
-    titles = []
-    for path in cache_dir.rglob("*.mp3"):
-        if UNSCANNED_DIRS.intersection(path.relative_to(cache_dir).parts):
-            continue
-        try:
-            titles.append(probe(path).get("tags", {}).get("title", ""))
-        except (subprocess.CalledProcessError, json.JSONDecodeError, OSError):
-            continue
-    return titles
-
-
-def load_history(path: Path) -> list[str]:
-    return list(json.loads(path.read_text())) if path.exists() else []
-
-
 def write_json_atomic(path: Path, data: object) -> None:
+    import tempfile
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
-    tmp.replace(path)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as file:
+            file.write(json.dumps(data, ensure_ascii=False, indent=2))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
-def save_history(path: Path, titles: list[str]) -> None:
-    write_json_atomic(path, list(dict.fromkeys(t for t in titles if t)))
+def now_iso() -> str:
+    return datetime.datetime.now().isoformat(timespec="seconds")
 
 
-def load_ledger(path: Path) -> dict:
-    ledger = json.loads(path.read_text()) if path.exists() else {"schema_version": 1, "used_titles": []}
-    if not isinstance(ledger, dict) or not isinstance(ledger.get("used_titles"), list):
-        raise SystemExit(f"invalid ledger (needs a used_titles list): {path}")
-    return ledger
+def history_key(slug: str, podcast_key: str) -> str:
+    return f"{slug}+{podcast_key}"
+
+
+def load_listening(path: Path, allow_missing: bool = False) -> dict:
+    """Per child and series listening lists. A missing file fails closed unless explicitly initialised,
+    so a moved or mistyped history never silently turns into "nothing heard"."""
+    if not path.exists():
+        if not allow_missing:
+            raise SystemExit(f"listening history missing: {path} (first run: add --init-history)")
+        return {"schema_version": 1, "lists": {}}
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict) or not isinstance(data.get("lists"), dict):
+        raise SystemExit(f"invalid listening history (needs a lists object): {path}")
+    return data
+
+
+def listening_entry(data: dict, slug: str, podcast_key: str) -> dict:
+    return data["lists"].setdefault(history_key(slug, podcast_key), {
+        "tonie": slug, "podcast": podcast_key, "cycle_started": now_iso(), "heard": [], "past_cycles": []})
+
+
+def heard_titles(data: dict, slug: str, podcast_key: str) -> list[str]:
+    return [h["title"] for h in data["lists"].get(history_key(slug, podcast_key), {}).get("heard", [])]
+
+
+def reset_cycle(data: dict, slug: str, podcast_key: str) -> None:
+    """Archive the current cycle (kept forever) and start an empty one."""
+    entry = listening_entry(data, slug, podcast_key)
+    stamp = now_iso()
+    if entry["heard"]:
+        entry["past_cycles"].append({"started": entry["cycle_started"], "ended": stamp, "heard": entry["heard"]})
+    entry["heard"], entry["cycle_started"] = [], stamp
+
+
+def record_heard(data: dict, slug: str, podcast_key: str, titles: list[str]) -> None:
+    entry = listening_entry(data, slug, podcast_key)
+    known = [norm(h["title"]) for h in entry["heard"]]
+    stamp = now_iso()
+    for title in titles:
+        if title and norm(title) not in known:
+            entry["heard"].append({"title": title, "at": stamp})
+            known.append(norm(title))
+
+
+def commit_history(path: Path, slug: str, podcast_key: str, titles: list[str], reset: bool,
+                   allow_missing: bool = False) -> None:
+    """Re-read, apply an optional cycle reset plus the verified titles, write, all under one file lock."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = load_listening(path, allow_missing=allow_missing)
+        if reset:
+            reset_cycle(data, slug, podcast_key)
+        record_heard(data, slug, podcast_key, titles)
+        write_json_atomic(path, data)
+
+
+def record_or_park(path: Path, slug: str, podcast_key: str, titles: list[str], reset: bool, run_name: str,
+                   allow_missing: bool = False) -> Path | None:
+    """Commit verified titles; if that fails, park them in a sidecar file so they are never lost."""
+    try:
+        commit_history(path, slug, podcast_key, titles, reset, allow_missing)
+        return None
+    except BaseException as error:  # noqa: BLE001 - the upload is verified, keep the evidence whatever failed
+        sidecar = path.with_name(f"{path.stem}.pending-{run_name}.json")
+        sidecar.write_text(json.dumps({"key": history_key(slug, podcast_key), "tonie": slug, "podcast": podcast_key,
+                                       "reset_cycle": reset, "titles": titles, "at": now_iso(),
+                                       "error": repr(error)}, ensure_ascii=False, indent=2))
+        return sidecar
 
 
 def matches(state: list[tuple[str, float]], titles: list[str], seconds: list[float]) -> bool:
@@ -149,8 +211,9 @@ def download(url: str, target: Path) -> None:
                 file.write(chunk)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     allow_abbrev=False)
     parser.add_argument("--tonie", required=True, help="Tonie slug or alias from tonies.toml")
     parser.add_argument("--podcast", required=True, help="Podcast alias from list-podcasts or a feed URL")
     parser.add_argument("--count", type=int, default=2)
@@ -158,14 +221,24 @@ def main() -> int:
     parser.add_argument("--append-title", help="Chapter title for --append-file (default: its ID3 title)")
     parser.add_argument("--min-seconds", type=int, help="Skip shorter feed items (default: catalog value or 600)")
     parser.add_argument("--exclude", action="append", default=[], help="Additional title to treat as used")
-    parser.add_argument("--ledger", type=Path, help="Listening-cycle JSON with used_titles (cycle mode)")
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "tonie-podcast-sync")
-    parser.add_argument("--history", type=Path, default=tonie_sync.config_file().parent / "used-titles.json",
-                        help="JSON list of every title uploaded so far (shared across podcasts)")
+    parser.add_argument("--history-file", type=Path, default=tonie_sync.config_file().parent / HISTORY_FILE,
+                        help="listening lists per child and series (default: next to tonies.toml)")
+    parser.add_argument("--reset-cycle", action="store_true",
+                        help="start a new listening cycle for this child and series (only on explicit wish)")
+    parser.add_argument("--ledger", type=Path, help=argparse.SUPPRESS)  # retired; the history file replaces it
     parser.add_argument("--capacity-sec", type=int, default=CAPACITY_SEC,
                         help=f"playlist ceiling in seconds (default {CAPACITY_SEC}, max {TONIE_LIMIT_SEC})")
+    parser.add_argument("--init-history", action="store_true",
+                        help="allow a missing history file (very first run only)")
     parser.add_argument("--dry-run", action="store_true", help="Select and report only; change nothing")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    if args.ledger:
+        print("note: --ledger is retired and ignored; per child+series lists in --history-file apply", file=sys.stderr)
 
     import feedparser
     import requests
@@ -178,6 +251,8 @@ def main() -> int:
     catalog = tonie_sync.PODCASTS.get(podcast["slug"] or "", {})
     min_sec = args.min_seconds if args.min_seconds is not None else int(catalog.get("min_episode_sec", DEFAULT_MIN_SEC))
     label = podcast["slug"] or "feed"
+    podcast_key = podcast["slug"] or podcast["feed"]
+    key = history_key(slug, podcast_key)
 
     capacity = min(args.capacity_sec, TONIE_LIMIT_SEC - 1)
     budget: float = capacity
@@ -194,24 +269,24 @@ def main() -> int:
     cloud_titles = [c.title for t in cloud for c in t.chapters if not append_title or norm(c.title) != norm(append_title)]
     print("BEFORE", json.dumps({t.id: [c.title for c in t.chapters] for t in cloud}, ensure_ascii=False), flush=True)
 
-    ledger = None
-    if args.ledger:
-        ledger = load_ledger(args.ledger)
-        history = list(ledger["used_titles"])
-    else:
-        history = cached_titles(args.cache_dir) + load_history(args.history)
-    used = [norm(t) for t in cloud_titles + history + args.exclude if t]
+    listening = load_listening(args.history_file, allow_missing=args.init_history)
+    if args.reset_cycle:  # in memory only; persisted together with the verified upload (commit_history)
+        reset_cycle(listening, slug, podcast_key)
+    heard = heard_titles(listening, slug, podcast_key)
+    used = [norm(t) for t in cloud_titles + heard + args.exclude if t]
 
     response = requests.get(podcast["feed"], timeout=60)
     response.raise_for_status()
     pool = build_pool(feedparser.parse(response.content).entries, used, min_sec)
     pick = choose(pool, args.count, budget, random.SystemRandom())
     if pick is None:
-        print(json.dumps({"status": "no_selection", "unused_pool": len(pool), "tonie_unchanged": True}, ensure_ascii=False))
+        print(json.dumps({"status": "no_selection", "unused_pool": len(pool), "history_key": key,
+                          "heard_in_cycle": len(heard), "tonie_unchanged": True}, ensure_ascii=False))
         return EXIT_NO_SELECTION
     print("SELECTED", json.dumps([(e["title"], e["seconds"]) for e in pick], ensure_ascii=False), flush=True)
     if args.dry_run:
-        print(json.dumps({"status": "dry_run", "titles": [e["title"] for e in pick], "unused_pool": len(pool)}, ensure_ascii=False))
+        print(json.dumps({"status": "dry_run", "titles": [e["title"] for e in pick], "unused_pool": len(pool),
+                          "history_key": key, "heard_in_cycle": len(heard)}, ensure_ascii=False))
         return 0
 
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -291,23 +366,27 @@ def main() -> int:
         print(json.dumps({"status": "verification_failed", "cloud": state}, ensure_ascii=False))
         return 1
 
-    archived = args.cache_dir / run_name
-    work.rename(archived)
-    work = archived
-    (work / "manifest.json").write_text(
-        json.dumps({"podcast": podcast["name"], "tonie": slug, "episodes": [{k: v for k, v in e.items() if k != "file"} for e in pick],
-                    "verified_cloud": state}, ensure_ascii=False, indent=2)
-    )
-    if ledger is not None:
-        for episode in pick:
-            if episode["title"] not in ledger["used_titles"]:
-                ledger["used_titles"].append(episode["title"])
-        write_json_atomic(args.ledger, ledger)
-    else:
-        save_history(args.history, load_history(args.history) + [e["title"] for e in pick])
-    print("VERIFIED", json.dumps({"status": "ok", "tonie": slug, "titles": [e["title"] for e in pick],
-                                  "appended": append_title, "total_sec": round(sum(s[1] for s in state)),
-                                  "unused_left": len(pool) - len(pick)}, ensure_ascii=False), flush=True)
+    titles = [e["title"] for e in pick]
+    # Record first: the Tonie is already wiped and verified, so the history must never miss these titles.
+    sidecar = record_or_park(args.history_file, slug, podcast_key, titles, args.reset_cycle, run_name,
+                             allow_missing=args.init_history)
+    summary = {"status": "ok", "tonie": slug, "history_key": key, "titles": titles, "appended": append_title,
+               "total_sec": round(sum(s[1] for s in state)), "unused_left": len(pool) - len(pick)}
+    try:
+        archived = args.cache_dir / run_name
+        work.rename(archived)
+        (archived / "manifest.json").write_text(
+            json.dumps({"podcast": podcast["name"], "tonie": slug,
+                        "episodes": [{k: v for k, v in e.items() if k != "file"} for e in pick],
+                        "verified_cloud": state}, ensure_ascii=False, indent=2)
+        )
+    except OSError as error:  # archive bookkeeping only; the upload and history are done
+        print(f"warning: could not archive run {run_name}: {error}", file=sys.stderr)
+    if sidecar is not None:
+        summary.update(status="verified_unrecorded", pending_file=str(sidecar))
+        print("VERIFIED_UNRECORDED", json.dumps(summary, ensure_ascii=False), flush=True)
+        return EXIT_VERIFIED_UNRECORDED
+    print("VERIFIED", json.dumps(summary, ensure_ascii=False), flush=True)
     return 0
 
 

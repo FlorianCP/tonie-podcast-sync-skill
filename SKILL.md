@@ -153,24 +153,30 @@ Starte es immer mit dem Python der Projekt-venv, weil `feedparser`, `requests` u
 ```bash
 ~/.local/share/tonie-podcast-sync/.venv/bin/python scripts/refresh_random.py \
   --tonie <slug|alias> --podcast "<alias>" --count 2 \
-  [--append-file <fixe.mp3>] [--ledger <zyklus.json>] [--exclude "<Titel>"] [--dry-run]
+  [--append-file <fixe.mp3>] [--reset-cycle] [--exclude "<Titel>"] [--dry-run]
 ```
 
 Die Optionen:
 
 - `--podcast`: ein Alias aus `list-podcasts` (z. B. `alle gegen nico`, `pumuckl`, `lachlabor`, `anna`, `tigerentenclub`) oder eine Feed-URL.
 - `--append-file`: eine feste Datei am Schluss, z. B. eine Meditation. Ihre Dauer wird bei der Kapazität mitgerechnet.
-- „Ungenutzt“ heißt: kein aktuelles Kapitel auf irgendeinem Tonie des Kontos. Außerdem darf die Folge nicht in `~/.config/tonie-podcast-sync-skill/used-titles.json` stehen; dort trägt das Skript nach jedem geprüften Upload ein. Schließlich darf sie kein ID3-Titel einer MP3 im Cache `~/.cache/tonie-podcast-sync` sein. Titel werden normalisiert und per Präfix verglichen, weil die Cloud lange Titel kürzt.
-- `--ledger`: Hörzyklus nach einem bewusst vom Nutzer gewünschten Reset. Dann zählen nur die `used_titles` dieser Datei plus die aktuellen Cloud-Kapitel. Nach dem Upload ergänzt das Skript den Ledger. Für Pumuckl gibt es so einen Zyklus, sobald `~/.config/tonie-podcast-sync-skill/pumuckl-listening-cycle.json` existiert.
+- **Hörliste je Kind und Serie:** `~/.config/tonie-podcast-sync-skill/listening-history.json` führt eine Liste pro Schlüssel `<tonie>+<podcast>`, z. B. `benjamin+checker-tobi` oder `karoline+pumuckl`. Die Liste entsteht automatisch, sobald eine Serie zum ersten Mal auf einen Tonie kommt; das gilt für jede Serie und jede Feed-URL. Nach jedem geprüften Upload trägt das Skript die Folgen dort ein.
+- „Ungenutzt“ heißt: Dieses Kind hat die Folge im aktuellen Hördurchlauf dieser Serie noch nicht gehört, und sie ist gerade auf keinem Tonie des Kontos. Geschwister blockieren sich nicht: Was Benni gehört hat, darf bei Lieni neu kommen, nur nie gleichzeitig auf beiden Tonies. Titel werden normalisiert und per Präfix verglichen, weil die Cloud lange Titel kürzt.
+- `--reset-cycle`: neuer Hördurchlauf für dieses Kind und diese Serie, nur auf ausdrücklichen Wunsch. Der bisherige Durchlauf wandert nach `past_cycles` und bleibt erhalten. Gespeichert wird der Reset erst zusammen mit dem geprüften Upload; mit `--dry-run`, bei Exit 3 oder bei einem Fehlschlag bleibt die Hörliste unverändert, ein Wiederholungslauf mit demselben Befehl ist also sicher.
+- Fehlt die Hörliste, bricht das Skript ab (kein stilles „nichts gehört“). Nur beim allerersten Lauf `--init-history` angeben. Feed-URLs aus dem Katalog landen unter demselben Schlüssel wie ihr Alias. Schreiben läuft unter Dateisperre (`listening-history.json.lock`).
+- Altbestand: `used-titles.json` und die `*-listening-cycle.json`-Ledger sind stillgelegt und werden nicht mehr gelesen; `--ledger` wird ignoriert. Vor der Umstellung lag Verlauf vor, den keinem Kind zuzuordnen war. Der zählt auf Flos Wunsch bei keinem Kind als gehört.
 - Mindestdauer: Sie kommt aus dem Katalogfeld `min_episode_sec`, sonst gilt 600 s, oder aus `--min-seconds`. Damit fallen Trailer, Grüße und Sonderfolgen weg. Spätere Teile („Teil 2–9“) werden nie einzeln gewählt.
 - Kapazität: 5370 s Sicherheitsgrenze, das liegt unter den 90 min des Kreativ-Tonies. Passt ein Paar nur knapp nicht (Summe unter 90:00), mit Zustimmung des Nutzers `--capacity-sec 5399` nutzen; das Skript prüft die echten Dauern vor dem Leeren.
 
 Exit-Codes:
 
-- `0`: geprüft erfolgreich. Die letzte Zeile ist `VERIFIED {...}` mit vollen Titeln und `unused_left`.
-- `3`: keine passende Auswahl gefunden. **Der Tonie bleibt unverändert.**
+- `0`: geprüft erfolgreich. Die letzte Zeile ist `VERIFIED {...}` mit vollen Titeln, `history_key` und `unused_left`.
+- `3`: keine passende Auswahl gefunden (`history_key`, `heard_in_cycle` in der JSON-Zeile). **Der Tonie bleibt unverändert.**
+- `4`: `VERIFIED_UNRECORDED` – Upload geprüft, aber die Hörliste ließ sich nicht schreiben. Die Titel liegen in `listening-history.pending-<run>.json`; Ursache beheben, die Titel per `commit_history` nachtragen, die Datei danach entfernen. **Nicht neu hochladen.**
 - `1`: Cloud-Prüfung fehlgeschlagen.
 - `2`: Eingabefehler.
+- Traceback mit `ConnectionError`/`write operation timed out`/`NameResolutionError` während des Uploads (z. B. Leitung durch einen Download ausgelastet): Der Tonie ist dann meist schon **geleert**, eingetragen wurde nichts. Kapitel mit frischem Client prüfen, denselben Aufruf einmal wiederholen; scheitert er erneut, nach der Leitung fragen.
+- Unterbrochener Lauf (z. B. Gateway-Neustart): zuerst die Cloud-Kapitel prüfen. Sind die gewählten Folgen vollständig verarbeitet (`seconds > 0`), nur mit `commit_history(..., reset=False)` in die Hörliste nachtragen statt neu hochzuladen.
 
 ### Regeln für diesen Auftrag
 
@@ -183,11 +189,16 @@ Exit-Codes:
    - anderer Podcast.
 
    Nie stillschweigend weniger Folgen hochladen oder Folgen wiederholen.
-5. Einen Zyklus nur auf ausdrücklichen Wunsch zurücksetzen. Dazu einen neuen Ledger mit `previous_archive_exclusion_reset: true` anlegen. Audio-Backups nie löschen.
+5. Einen Hördurchlauf nur auf ausdrücklichen Wunsch zurücksetzen: denselben Aufruf mit `--reset-cycle` wiederholen. Audio-Backups und `past_cycles` nie löschen.
 6. Die Antwort kurz halten:
    - je Tonie eine nummerierte Liste mit vollen Folgentiteln, Gesamtdauer und Restanzahl ungenutzter Folgen,
    - der Hinweis, welcher Tonie unverändert blieb,
    - als Schluss: „Jetzt die Toniebox(en) im WLAN synchronisieren.“
+
+### Abendvorschlag (Cron 19:30, Thread 2706)
+Job „Kreativ-Tonies – Abendvorschlag 19:30“ (no_agent) startet `~/.hermes/scripts/tonie_evening_offer.py`. Das Skript zeigt, was gerade drauf ist, und wie viele ungehörte Folgen jede Kandidatenserie noch hat (per `--dry-run`). Es schickt Knöpfe je Kind, der Standard ist vorausgewählt. Kandidaten und Standard stehen in `KIDS` im Skript.
+- Antwort per „Senden“ kommt als `Benni <Serie>` / `Lieni <Serie>`. Der Antwortkontext enthält „(Für Martin: …)“ mit den Aliasen. Sofort ausführen, keine Rückfrage, nach den Regeln oben. `lassen` = diesen Tonie nicht anfassen. Freitext („Benni Lachlabor“) genauso.
+- Die Zahlen „neu“ zählen gegen die Hörliste des jeweiligen Kindes für diese Serie, genau wie der echte Lauf. „Prüfung fehlgeschlagen“ heißt Fehler (Netz, Hörliste), nicht durchgehört: Ursache prüfen, nie deswegen zurücksetzen. Hat eine Serie keine 2 ungehörten Folgen mehr, fehlt sie als Knopf. Wünscht Flo sie trotzdem: Regel 4 (fragen, dann `--reset-cycle`).
 
 ### Podcast-Notizen
 
@@ -195,7 +206,7 @@ Exit-Codes:
   - Normale Folgen dauern 30–54 min, also passen 2 pro Tonie oder 1 plus Meditation.
   - `(n/12)` ist die Folgennummer der Staffel, kein Mehrteiler.
   - Unter ca. 25 min sind es Sonderfolgen.
-- **Pumuckl:** Der Feed ist klein (ca. 19 Folgen) und schnell erschöpft. Danach fragen, ob der Zyklus zurückgesetzt werden soll.
+- **Pumuckl:** Der Feed ist klein (ca. 19 Folgen) und schnell erschöpft. Danach fragen, ob der Hördurchlauf von vorne beginnen soll (`--reset-cycle`).
 - **Tigerentenclub:** Die Folgen sind lang (ab 29 min). 2 Folgen plus Meditation passen meist nicht, dann ohne Meditation anbieten.
 - **Lachlabor** und **Anna:** Folgen dauern ca. 20–30 min, also passen 2 Folgen plus Meditation meist.
 

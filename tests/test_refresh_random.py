@@ -44,15 +44,46 @@ class ChooseTest(unittest.TestCase):
         self.assertIsNone(rr.choose(pool[:1], 2, 5370, random.Random(1)))
 
 
-class HistoryTest(unittest.TestCase):
-    def test_save_dedupes_and_round_trips(self):
+class ListeningHistoryTest(unittest.TestCase):
+    def test_missing_file_is_empty_and_invalid_file_is_rejected(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "sub" / "used-titles.json"
-            self.assertEqual(rr.load_history(path), [])
-            rr.save_history(path, ["A", "B", "A", ""])
-            self.assertEqual(rr.load_history(path), ["A", "B"])
+            self.assertEqual(rr.load_listening(Path(tmp) / "missing.json", allow_missing=True)["lists"], {})
+            bad = Path(tmp) / "bad.json"
+            bad.write_text("[]")
+            with self.assertRaises(SystemExit):
+                rr.load_listening(bad)
+
+    def test_lists_are_per_child_and_series(self):
+        data = rr.load_listening(Path("/nonexistent/listening.json"), allow_missing=True)
+        rr.record_heard(data, "benjamin", "anna", ["Emus", "Maulwürfe"])
+        rr.record_heard(data, "benjamin", "checker-tobi", ["Brot"])
+        self.assertEqual(rr.heard_titles(data, "benjamin", "anna"), ["Emus", "Maulwürfe"])
+        self.assertEqual(rr.heard_titles(data, "karoline", "anna"), [])  # siblings never block each other
+        self.assertEqual(sorted(data["lists"]), ["benjamin+anna", "benjamin+checker-tobi"])
+
+    def test_record_dedupes_shortened_titles(self):
+        data = rr.load_listening(Path("/nonexistent/listening.json"), allow_missing=True)
+        rr.record_heard(data, "karoline", "pumuckl", ["Pumuckl und Puwackl | Hörspiel ab 5 Jahren", ""])
+        rr.record_heard(data, "karoline", "pumuckl", ["Pumuckl und Puwackl"])
+        self.assertEqual(len(rr.heard_titles(data, "karoline", "pumuckl")), 1)
+
+    def test_reset_archives_cycle_and_round_trips(self):
+        import tempfile
+
+        data = rr.load_listening(Path("/nonexistent/listening.json"), allow_missing=True)
+        rr.record_heard(data, "karoline", "pumuckl", ["A", "B"])
+        rr.reset_cycle(data, "karoline", "pumuckl")
+        entry = data["lists"]["karoline+pumuckl"]
+        self.assertEqual(entry["heard"], [])
+        self.assertEqual([h["title"] for h in entry["past_cycles"][0]["heard"]], ["A", "B"])
+        rr.reset_cycle(data, "karoline", "pumuckl")  # an empty cycle is not archived again
+        self.assertEqual(len(entry["past_cycles"]), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sub" / "listening.json"
+            rr.write_json_atomic(path, data)
+            self.assertEqual(rr.load_listening(path), data)
 
 
 class SafetyHelpersTest(unittest.TestCase):
@@ -62,27 +93,53 @@ class SafetyHelpersTest(unittest.TestCase):
         self.assertFalse(rr.matches([("A", 100.0)], ["A", "B"], [100, 50]))
         self.assertFalse(rr.matches([("B", 100.0), ("A", 50.0)], ["A", "B"], [100, 50]))
 
-    def test_invalid_ledger_is_rejected_before_any_change(self):
+
+class ReviewFixesTest(unittest.TestCase):
+    def test_catalog_feed_url_resolves_to_its_slug(self):
+        feed = tonie_sync.PODCASTS["pumuckl"]["feed"]
+        for value in [feed, feed.upper().replace("HTTPS", "https"), " " + feed + "/ "]:
+            self.assertEqual(tonie_sync.resolve_podcast(value)["slug"], "pumuckl")
+        self.assertIsNone(tonie_sync.resolve_podcast("https://example.com/other.xml")["slug"])
+
+    def test_missing_history_file_fails_closed_unless_initialised(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "ledger.json"
-            path.write_text("{}")
+            missing = Path(tmp) / "listening.json"
             with self.assertRaises(SystemExit):
-                rr.load_ledger(path)
-            self.assertEqual(rr.load_ledger(Path(tmp) / "missing.json")["used_titles"], [])
+                rr.load_listening(missing, allow_missing=False)
+            self.assertEqual(rr.load_listening(missing, allow_missing=True)["lists"], {})
 
-    def test_pending_and_prepared_files_are_not_counted_as_used(self):
+    def test_parser_rejects_abbreviated_old_flag(self):
+        with self.assertRaises(SystemExit):
+            rr.build_parser().parse_args(["--tonie", "x", "--podcast", "y", "--history", "/tmp/h.json"])
+
+    def test_commit_applies_reset_and_record_together_under_lock(self):
         import tempfile
-        from unittest import mock
 
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            for rel in [".pending/run/1.mp3", "prepared/01.mp3", "archive-run/1.mp3"]:
-                (base / rel).parent.mkdir(parents=True, exist_ok=True)
-                (base / rel).write_bytes(b"x")
-            with mock.patch.object(rr, "probe", side_effect=lambda p: {"tags": {"title": Path(p).parent.name}}):
-                self.assertEqual(rr.cached_titles(base), ["archive-run"])
+            path = Path(tmp) / "listening.json"
+            data = rr.load_listening(path, allow_missing=True)
+            rr.record_heard(data, "karoline", "pumuckl", ["A", "B"])
+            rr.write_json_atomic(path, data)
+            rr.commit_history(path, "karoline", "pumuckl", ["C"], reset=True)
+            entry = rr.load_listening(path)["lists"]["karoline+pumuckl"]
+            self.assertEqual([h["title"] for h in entry["heard"]], ["C"])
+            self.assertEqual([h["title"] for h in entry["past_cycles"][0]["heard"]], ["A", "B"])
+            rr.commit_history(path, "benjamin", "anna", ["X"], reset=False)  # other key untouched
+            self.assertEqual(len(rr.load_listening(path)["lists"]), 2)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["listening.json", "listening.json.lock"])
+
+    def test_failed_commit_leaves_a_pending_sidecar(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "listening.json"
+            path.write_text("not json")
+            sidecar = rr.record_or_park(path, "karoline", "pumuckl", ["C"], reset=False, run_name="run1")
+            self.assertIsNotNone(sidecar)
+            parked = __import__("json").loads(sidecar.read_text())
+            self.assertEqual((parked["key"], parked["titles"]), ("karoline+pumuckl", ["C"]))
 
 
 class CatalogTest(unittest.TestCase):
