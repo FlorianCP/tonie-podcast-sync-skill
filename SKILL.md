@@ -189,8 +189,9 @@ Exit-Codes:
    - anderer Podcast.
 
    Nie stillschweigend weniger Folgen hochladen oder Folgen wiederholen.
-5. Einen Hördurchlauf nur auf ausdrücklichen Wunsch zurücksetzen: denselben Aufruf mit `--reset-cycle` wiederholen. Audio-Backups und `past_cycles` nie löschen.
-6. Die Antwort kurz halten:
+5. Einen Hördurchlauf nur auf ausdrücklichen Wunsch zurücksetzen: denselben Aufruf mit `--reset-cycle` wiederholen. `past_cycles` und `prepared/` nie löschen.
+6. Arbeitskopien: Nach jedem geprüften Upload löscht `scripts/prune_cache.py` die Audiodateien älterer Läufe im Cache (`~/.cache/tonie-podcast-sync`). Es behält `prepared/`, die neuesten 3 Läufe je Tonie samt `-previous` und `.pending`-Läufe unter 14 Tagen. Manifeste und JSON bleiben immer. Von Hand: `python3 scripts/prune_cache.py --dry-run`. Weitere Audiodateien nur auf ausdrücklichen Wunsch löschen.
+7. Die Antwort kurz halten:
    - je Tonie eine nummerierte Liste mit vollen Folgentiteln, Gesamtdauer und Restanzahl ungenutzter Folgen,
    - der Hinweis, welcher Tonie unverändert blieb,
    - als Schluss: „Jetzt die Toniebox(en) im WLAN synchronisieren.“

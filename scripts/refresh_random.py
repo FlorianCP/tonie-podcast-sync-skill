@@ -382,6 +382,11 @@ def main() -> int:
         )
     except OSError as error:  # archive bookkeeping only; the upload and history are done
         print(f"warning: could not archive run {run_name}: {error}", file=sys.stderr)
+    try:  # retention: keep audio of the newest runs per Tonie only (see prune_cache.py)
+        import prune_cache
+        prune_cache.prune(args.cache_dir)
+    except Exception as error:  # noqa: BLE001 - cache hygiene must never fail a verified upload
+        print(f"warning: cache prune failed: {error}", file=sys.stderr)
     if sidecar is not None:
         summary.update(status="verified_unrecorded", pending_file=str(sidecar))
         print("VERIFIED_UNRECORDED", json.dumps(summary, ensure_ascii=False), flush=True)
