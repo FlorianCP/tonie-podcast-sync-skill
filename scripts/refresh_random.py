@@ -30,6 +30,11 @@ import sys
 import time
 from pathlib import Path
 
+if __name__ == "__main__" and os.environ.get("PYTHONPATH") and not sys.flags.ignore_environment:
+    # A caller's PYTHONPATH (e.g. the Hermes runtime's own site-packages) shadows the venv's pinned
+    # pydantic & co. and breaks imports; re-exec isolated from PYTHON* variables.
+    os.execv(sys.executable, [sys.executable, "-E", *sys.argv])
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import tonie_sync  # noqa: E402

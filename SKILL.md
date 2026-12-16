@@ -176,6 +176,7 @@ Exit-Codes:
 - `1`: Cloud-Prüfung fehlgeschlagen.
 - `2`: Eingabefehler.
 - Traceback mit `ConnectionError`/`write operation timed out`/`NameResolutionError` während des Uploads (z. B. Leitung durch einen Download ausgelastet): Der Tonie ist dann meist schon **geleert**, eingetragen wurde nichts. Kapitel mit frischem Client prüfen, denselben Aufruf einmal wiederholen; scheitert er erneut, nach der Leitung fragen.
+- `ImportError` rund um `pydantic_core` mit Pfaden unter `~/.hermes/installs/…/python3.14`: Das Hermes-`PYTHONPATH` überdeckt die venv. `refresh_random.py` startet sich deshalb bei gesetztem `PYTHONPATH` selbst mit `-E` neu; andere Venv-Aufrufe (z. B. Prüf-Snippets) mit `env -u PYTHONPATH` starten.
 - Unterbrochener Lauf (z. B. Gateway-Neustart): zuerst die Cloud-Kapitel prüfen. Sind die gewählten Folgen vollständig verarbeitet (`seconds > 0`), nur mit `commit_history(..., reset=False)` in die Hörliste nachtragen statt neu hochzuladen.
 
 ### Regeln für diesen Auftrag
